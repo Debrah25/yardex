@@ -1,0 +1,666 @@
+// Yardex - Enterprise Multi-Branch Truck Yard & Driver Management System
+// Prisma Schema for The Cannaland Terminal Management
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../lib/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// =============================================================================
+// ENUMS
+// =============================================================================
+
+enum UserRole {
+  SUPER_ADMIN
+  BRANCH_MANAGER
+  GATE_OFFICER
+  ACCOUNTANT
+}
+
+enum BookingType {
+  ONLINE
+  WALK_IN
+  WHATSAPP
+}
+
+enum BookingStatus {
+  PENDING
+  CONFIRMED
+  ACTIVE
+  COMPLETED
+  CANCELLED
+  EXPIRED
+}
+
+enum ServiceType {
+  PARKING
+  LODGING
+  BOTH
+}
+
+enum ParkingRateType {
+  PER_HOUR
+  PER_DAY
+}
+
+enum TruckStatus {
+  ACTIVE
+  OVERSTAYED
+  EXITED
+}
+
+enum PaymentMethod {
+  MOMO_MTN
+  MOMO_VODAFONE
+  MOMO_AIRTELTIGO
+  CASH
+}
+
+enum PaymentStatus {
+  PENDING
+  PARTIAL
+  COMPLETED
+  FAILED
+  REFUNDED
+}
+
+enum NotificationType {
+  BOOKING_CONFIRMATION
+  ENTRY_LOG
+  EXPIRY_REMINDER
+  OVERSTAY_ALERT
+  PAYMENT_REMINDER
+  RECEIPT
+  WELCOME
+}
+
+enum NotificationChannel {
+  WHATSAPP
+  SMS
+  EMAIL
+  BOTH
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+enum AuditAction {
+  CREATE
+  UPDATE
+  DELETE
+  LOGIN
+  LOGOUT
+  ENTRY
+  EXIT
+  PAYMENT
+  BOOKING
+}
+
+enum RoomStatus {
+  AVAILABLE
+  OCCUPIED
+  MAINTENANCE
+}
+
+// =============================================================================
+// AUTHENTICATION MODELS (BetterAuth)
+// =============================================================================
+
+model User {
+  id            String     @id @default(cuid())
+  name          String
+  email         String     @unique
+  emailVerified Boolean    @default(false)
+  image         String?
+  phone         String?
+  role          UserRole   @default(GATE_OFFICER)
+  branchId      String?
+  branch        Branch?    @relation(fields: [branchId], references: [id])
+  isActive      Boolean    @default(true)
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+  sessions      Session[]
+  accounts      Account[]
+  auditLogs     AuditLog[]
+  payments      Payment[]  @relation("CollectedBy")
+
+  banned     Boolean?  @default(false)
+  banReason  String?
+  banExpires DateTime?
+
+  @@index([branchId])
+  @@index([role])
+  @@map("user")
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  expiresAt DateTime
+  token     String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  ipAddress String?
+  userAgent String?
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  impersonatedBy String?
+
+  @@index([userId])
+  @@map("session")
+}
+
+model Account {
+  id                    String    @id @default(cuid())
+  accountId             String
+  providerId            String
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([userId])
+  @@map("account")
+}
+
+model Verification {
+  id         String   @id @default(cuid())
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@map("verification")
+  @@index([identifier])
+}
+
+// =============================================================================
+// BRANCH MODEL
+// =============================================================================
+
+model Branch {
+  id                   String              @id @default(cuid())
+  name                 String
+  location             String
+  address              String?
+  phone                String?
+  email                String?
+  parkingCapacity      Int                 @default(50)
+  lodgingCapacity      Int                 @default(20)
+  parkingRate          Float               @default(20.0) // Parking rate amount
+  parkingRateType      ParkingRateType     @default(PER_HOUR) // Rate type: per hour or per day
+  lodgingRate          Float               @default(50.0) // Rate per night in GHS
+  overstayMultiplier   Float               @default(1.5) // Multiplier for overstay charges
+  notificationChannel  NotificationChannel @default(WHATSAPP) // Preferred notification channel
+  isActive             Boolean             @default(true)
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
+  deletedAt            DateTime?
+  users              User[]
+  drivers            Driver[]
+  bookings           Booking[]
+  truckEntries       TruckEntry[]
+  lodgings           Lodging[]
+  rooms              Room[]
+  payments           Payment[]
+  pricingRules       PricingRule[]
+  auditLogs          AuditLog[]
+  notifications      NotificationLog[]
+  featureFlags       BranchFeatureFlag[]
+
+  @@index([isActive])
+  @@map("branch")
+}
+
+// =============================================================================
+// PRICING RULES
+// =============================================================================
+
+model PricingRule {
+  id          String      @id @default(cuid())
+  branchId    String
+  branch      Branch      @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  name        String
+  serviceType ServiceType
+  baseRate    Float
+  hourlyRate  Float?
+  dailyRate   Float?
+  weeklyRate  Float?
+  monthlyRate Float?
+  isActive    Boolean     @default(true)
+  validFrom   DateTime    @default(now())
+  validTo     DateTime?
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  @@index([branchId])
+  @@index([serviceType])
+  @@map("pricing_rule")
+}
+
+// =============================================================================
+// DRIVER MODEL
+// =============================================================================
+
+model Driver {
+  id              String       @id @default(cuid())
+  branchId        String
+  branch          Branch       @relation(fields: [branchId], references: [id])
+  name            String
+  phone           String
+  email           String?
+  licenseNumber   String?
+  company         String?
+  isBlacklisted   Boolean      @default(false)
+  blacklistReason String?
+  loyaltyPoints   Int          @default(0)
+  totalVisits     Int          @default(0)
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+  deletedAt       DateTime?
+  bookings        Booking[]
+  truckEntries    TruckEntry[]
+  lodgings        Lodging[]
+  payments        Payment[]
+
+  @@unique([phone, branchId])
+  @@index([branchId])
+  @@index([phone])
+  @@index([isBlacklisted])
+  @@map("driver")
+}
+
+// =============================================================================
+// BOOKING MODEL
+// =============================================================================
+
+model Booking {
+  id             String            @id @default(cuid())
+  reference      String            @unique @default(cuid())
+  branchId       String
+  branch         Branch            @relation(fields: [branchId], references: [id])
+  driverId       String?
+  driver         Driver?           @relation(fields: [driverId], references: [id])
+  bookingType    BookingType       @default(ONLINE)
+  serviceType    ServiceType
+  status         BookingStatus     @default(PENDING)
+  plateNumber    String
+  driverName     String
+  driverPhone    String
+  company        String?
+  checkInDate    DateTime
+  checkOutDate   DateTime
+  actualCheckIn  DateTime?
+  actualCheckOut DateTime?
+  parkingSpot    String?
+  roomId         String?
+  room           Room?             @relation(fields: [roomId], references: [id])
+  estimatedCost  Float
+  totalCost      Float?
+  paidAmount     Float             @default(0)
+  balanceDue     Float             @default(0)
+  notes          String?
+  qrCode         String?
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+  deletedAt      DateTime?
+  truckEntry     TruckEntry?
+  lodging        Lodging?
+  payments       Payment[]
+  notifications  NotificationLog[]
+
+  @@index([branchId])
+  @@index([driverId])
+  @@index([status])
+  @@index([plateNumber])
+  @@index([driverPhone])
+  @@index([checkInDate])
+  @@index([reference])
+  @@map("booking")
+}
+
+// =============================================================================
+// TRUCK ENTRY MODEL
+// =============================================================================
+
+model TruckEntry {
+  id              String      @id @default(cuid())
+  ticketId        String      @unique @default(cuid())
+  branchId        String
+  branch          Branch      @relation(fields: [branchId], references: [id])
+  driverId        String?
+  driver          Driver?     @relation(fields: [driverId], references: [id])
+  bookingId       String?     @unique
+  booking         Booking?    @relation(fields: [bookingId], references: [id])
+  plateNumber     String
+  company         String?
+  driverName      String
+  driverPhone     String
+  purpose         String?
+  parkingSpot     String?
+  status          TruckStatus @default(ACTIVE)
+  entryTime       DateTime    @default(now())
+  expectedExit    DateTime
+  exitTime        DateTime?
+  duration        Int? // Duration in minutes
+  overstayMinutes Int         @default(0)
+  totalCharge     Float       @default(0)
+  paidAmount      Float       @default(0)
+  notes           String? // Exit notes or other comments
+  entrySnapshot   String? // URL to camera snapshot (V2 - Vision)
+  exitSnapshot    String? // URL to camera snapshot (V2 - Vision)
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+  deletedAt       DateTime?
+  payments        Payment[]
+
+  @@index([branchId])
+  @@index([driverId])
+  @@index([status])
+  @@index([plateNumber])
+  @@index([entryTime])
+  @@map("truck_entry")
+}
+
+// =============================================================================
+// ROOM MODEL (For Lodging)
+// =============================================================================
+
+model Room {
+  id         String     @id @default(cuid())
+  branchId   String
+  branch     Branch     @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  roomNumber String
+  floor      Int        @default(1)
+  capacity   Int        @default(1)
+  rate       Float
+  status     RoomStatus @default(AVAILABLE)
+  amenities  String[]
+  createdAt  DateTime   @default(now())
+  updatedAt  DateTime   @updatedAt
+  bookings   Booking[]
+  lodgings   Lodging[]
+
+  @@unique([branchId, roomNumber])
+  @@index([branchId])
+  @@index([status])
+  @@map("room")
+}
+
+// =============================================================================
+// LODGING MODEL
+// =============================================================================
+
+model Lodging {
+  id               String        @id @default(cuid())
+  branchId         String
+  branch           Branch        @relation(fields: [branchId], references: [id])
+  driverId         String?
+  driver           Driver?       @relation(fields: [driverId], references: [id])
+  bookingId        String?       @unique
+  booking          Booking?      @relation(fields: [bookingId], references: [id])
+  roomId           String
+  room             Room          @relation(fields: [roomId], references: [id])
+  guestName        String
+  guestPhone       String
+  checkIn          DateTime      @default(now())
+  expectedCheckOut DateTime
+  actualCheckOut   DateTime?
+  nightsBooked     Int
+  nightsStayed     Int?
+  overstayNights   Int           @default(0)
+  totalCharge      Float
+  paidAmount       Float         @default(0)
+  status           BookingStatus @default(ACTIVE)
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+  deletedAt        DateTime?
+  payments         Payment[]
+
+  @@index([branchId])
+  @@index([driverId])
+  @@index([roomId])
+  @@index([status])
+  @@map("lodging")
+}
+
+// =============================================================================
+// PAYMENT MODEL
+// =============================================================================
+
+model Payment {
+  id            String        @id @default(cuid())
+  reference     String        @unique @default(cuid())
+  branchId      String
+  branch        Branch        @relation(fields: [branchId], references: [id])
+  driverId      String?
+  driver        Driver?       @relation(fields: [driverId], references: [id])
+  bookingId     String?
+  booking       Booking?      @relation(fields: [bookingId], references: [id])
+  truckEntryId  String?
+  truckEntry    TruckEntry?   @relation(fields: [truckEntryId], references: [id])
+  lodgingId     String?
+  lodging       Lodging?      @relation(fields: [lodgingId], references: [id])
+  amount        Float
+  method        PaymentMethod
+  status        PaymentStatus @default(PENDING)
+  momoNumber    String?
+  momoNetwork   String?
+  transactionId String?
+  collectedById String?
+  collectedBy   User?         @relation("CollectedBy", fields: [collectedById], references: [id])
+  receiptNumber String?
+  notes         String?
+  paidAt        DateTime?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  @@index([branchId])
+  @@index([driverId])
+  @@index([bookingId])
+  @@index([status])
+  @@index([method])
+  @@index([createdAt])
+  @@map("payment")
+}
+
+// =============================================================================
+// NOTIFICATION LOG MODEL
+// =============================================================================
+
+model NotificationLog {
+  id           String              @id @default(cuid())
+  branchId     String
+  branch       Branch              @relation(fields: [branchId], references: [id])
+  bookingId    String?
+  booking      Booking?            @relation(fields: [bookingId], references: [id])
+  type         NotificationType
+  channel      NotificationChannel
+  status       NotificationStatus  @default(PENDING)
+  recipient    String
+  subject      String?
+  message      String
+  externalId   String? // ID from wasenderapi or mNotify
+  errorMessage String?
+  sentAt       DateTime?
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @updatedAt
+
+  @@index([branchId])
+  @@index([bookingId])
+  @@index([type])
+  @@index([status])
+  @@index([createdAt])
+  @@map("notification_log")
+}
+
+// =============================================================================
+// AUDIT LOG MODEL
+// =============================================================================
+
+model AuditLog {
+  id         String      @id @default(cuid())
+  branchId   String?
+  branch     Branch?     @relation(fields: [branchId], references: [id])
+  userId     String?
+  user       User?       @relation(fields: [userId], references: [id])
+  action     AuditAction
+  entityType String
+  entityId   String?
+  oldData    Json?
+  newData    Json?
+  ipAddress  String?
+  userAgent  String?
+  createdAt  DateTime    @default(now())
+
+  @@index([branchId])
+  @@index([userId])
+  @@index([action])
+  @@index([entityType])
+  @@index([createdAt])
+  @@map("audit_log")
+}
+
+// =============================================================================
+// WHATSAPP CONVERSATION STATE (For Bot)
+// =============================================================================
+
+model WhatsAppConversation {
+  id            String    @id @default(cuid())
+  phoneNumber   String    @unique
+  currentState  String    @default("IDLE")
+  stateData     Json?
+  lastMessage   String?
+  lastMessageAt DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  chatLogs WhatsAppChatLog[]
+
+  @@index([phoneNumber])
+  @@index([currentState])
+  @@map("whatsapp_conversation")
+}
+
+model WhatsAppChatLog {
+  id             String               @id @default(cuid())
+  conversationId String
+  conversation   WhatsAppConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  direction      String // INBOUND or OUTBOUND
+  message        String
+  messageType    String               @default("text")
+  externalId     String?
+  createdAt      DateTime             @default(now())
+
+  @@index([conversationId])
+  @@index([createdAt])
+  @@map("whatsapp_chat_log")
+}
+
+// =============================================================================
+// V2 - AI VISION READY (Future)
+// =============================================================================
+
+model Camera {
+  id           String        @id @default(cuid())
+  branchId     String
+  name         String
+  location     String
+  streamUrl    String?
+  isActive     Boolean       @default(false)
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  visionEvents VisionEvent[]
+
+  @@index([branchId])
+  @@map("camera")
+}
+
+model VisionEvent {
+  id             String   @id @default(cuid())
+  cameraId       String
+  camera         Camera   @relation(fields: [cameraId], references: [id])
+  eventType      String // ENTRY, EXIT, PLATE_DETECTED
+  plateNumber    String?
+  confidence     Float?
+  snapshotUrl    String?
+  processed      Boolean  @default(false)
+  matchedEntryId String?
+  createdAt      DateTime @default(now())
+
+  @@index([cameraId])
+  @@index([plateNumber])
+  @@index([createdAt])
+  @@map("vision_event")
+}
+
+model PlateScanLog {
+  id               String   @id @default(cuid())
+  plateNumber      String
+  cameraId         String
+  direction        String // IN or OUT
+  snapshotUrl      String?
+  confidence       Float?
+  matched          Boolean  @default(false)
+  matchedBookingId String?
+  createdAt        DateTime @default(now())
+
+  @@index([plateNumber])
+  @@index([createdAt])
+  @@map("plate_scan_log")
+}
+
+// =============================================================================
+// FEATURE FLAGS
+// =============================================================================
+
+model FeatureFlag {
+  id          String   @id @default(cuid())
+  key         String   @unique // e.g., "LODGING_MANAGEMENT", "TRUCK_TICKETING"
+  name        String   // Display name
+  description String?
+  isEnabled   Boolean  @default(false)
+  isSystem    Boolean  @default(true) // System-wide or branch-specific
+  category    String   @default("GENERAL") // GENERAL, OPERATIONS, PAYMENTS, NOTIFICATIONS, etc.
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  branchOverrides BranchFeatureFlag[]
+
+  @@index([key])
+  @@index([isEnabled])
+  @@index([category])
+  @@map("feature_flag")
+}
+
+model BranchFeatureFlag {
+  id            String      @id @default(cuid())
+  branchId      String
+  branch        Branch      @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  featureFlagId String
+  featureFlag   FeatureFlag @relation(fields: [featureFlagId], references: [id], onDelete: Cascade)
+  isEnabled     Boolean
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  @@unique([branchId, featureFlagId])
+  @@index([branchId])
+  @@index([featureFlagId])
+  @@map("branch_feature_flag")
+}
